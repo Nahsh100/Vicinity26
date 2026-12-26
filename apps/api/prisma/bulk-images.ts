@@ -9,7 +9,8 @@
  * Photos come from Openverse (openly licensed images, mostly Flickr), searched per category. Each is
  * downloaded once and stored like a normal upload (R2 in production, ./storage locally), then shared
  * by many listings in that category. They are owned by a bulk test account, so removing the bulk
- * providers removes them too. Openly licensed but not attributed: test data only, never for launch.
+ * providers removes them too. Photos still in R2 from an earlier run (e.g. after moving to a new
+ * database) are reused without searching again. Openly licensed but not attributed: test data only, never for launch.
  */
 import 'dotenv/config';
 import { promises as fs } from 'node:fs';
@@ -184,25 +185,36 @@ async function add(share: number) {
     const queries = [...new Set([base, base.split(' ').slice(0, 2).join(' '), base.split(' ')[0]!, cat])];
     const ids: string[] = [];
     const seen = new Set<string>();
+    const keyFor = (n: number) => `${KEY_PREFIX}${cat.toLowerCase().replace(/[^a-z0-9]+/g, '-')}/${n}.jpg`;
+    const addMedia = async (storageKey: string, sizeBytes: number, size: Partial<Found> = {}) => {
+      const m = await prisma.media.create({
+        data: { ownerId: owner.id, kind: 'IMAGE', purpose: 'LISTING', storageKey, mimeType: 'image/jpeg', sizeBytes, width: size.width, height: size.height, status: 'READY' },
+      });
+      ids.push(m.id);
+    };
+    if (driver.name === 'r2') {
+      for (let n = 1; n <= PER_CATEGORY; n++) {
+        const stored = await driver.head(keyFor(n));
+        if (stored) await addMedia(keyFor(n), stored.sizeBytes);
+      }
+    }
+    const reused = ids.length;
     for (const q of queries) {
-      if (ids.length >= PER_CATEGORY) break;
+      if (reused || ids.length >= PER_CATEGORY) break;
       for (const f of await search(q)) {
         if (ids.length >= PER_CATEGORY) break;
         if (seen.has(f.url)) continue;
         seen.add(f.url);
         const bytes = await download(f.url);
         if (!bytes) continue;
-        const key = `${KEY_PREFIX}${cat.toLowerCase().replace(/[^a-z0-9]+/g, '-')}/${ids.length + 1}.jpg`;
+        const key = keyFor(ids.length + 1);
         await store(key, bytes);
-        const m = await prisma.media.create({
-          data: { ownerId: owner.id, kind: 'IMAGE', purpose: 'LISTING', storageKey: key, mimeType: 'image/jpeg', sizeBytes: bytes.length, width: f.width, height: f.height, status: 'READY' },
-        });
-        ids.push(m.id);
+        await addMedia(key, bytes.length, f);
       }
       await new Promise((res) => setTimeout(res, 1500)); // be gentle with the free API
     }
     pools.set(cat, ids);
-    console.log(`  ${cat.padEnd(26)} ${ids.length} photos`);
+    console.log(`  ${cat.padEnd(26)} ${ids.length} photos${reused ? ' (already stored)' : ''}`);
   }
 
   // Deterministic choice so a rerun picks the same listings.

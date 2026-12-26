@@ -1,37 +1,41 @@
-# Deployment: Railway + Vercel
+# Deployment: Hetzner + Vercel
 
 | Part | Host | Config in repo |
 |---|---|---|
-| PostgreSQL + PostGIS | Railway (PostGIS template / `postgis/postgis` image) | — |
-| API (NestJS) | Railway, built from `apps/api/Dockerfile` | `railway.json` (repo root) |
+| PostgreSQL + PostGIS | Hetzner server, `postgis/postgis:17-3.5` container | `deploy/hetzner/docker-compose.yml` |
+| API (NestJS) | Hetzner server, built from `apps/api/Dockerfile` | `deploy/hetzner/docker-compose.yml` |
 | Web app (Expo web export) | Vercel project, root `apps/mobile` | `apps/mobile/vercel.json` |
 | Admin portal (Next.js) | Vercel project, root `apps/admin` | `apps/admin/vercel.json` |
 | Media | Cloudflare R2 | — |
 
 Every value you must fill in is listed in the checklist at the end, and in [ENVIRONMENT.md](ENVIRONMENT.md).
 
-## 1. Database (Railway)
+## 1. The server (Hetzner)
 
-Railway's default PostgreSQL image does **not** include PostGIS. In your Railway project:
+The API and database run in `/opt/vicinity` on a Hetzner server (`5.222.7.137`, Helsinki) that is **shared with other apps**. Plutex's Caddy (`/opt/plutex/Caddyfile`) owns ports 80 and 443 and handles HTTPS for all of them; Vicinity's API joins its `plutex_edge` network as `vicinity-api:4000`. The database is private to Vicinity. No Vicinity container publishes a port.
 
-1. **New → Database → search "PostGIS"** and deploy the PostGIS template. If no template is available, use **New → Docker Image** `postgis/postgis:17-3.5`, attach a volume at `/var/lib/postgresql/data`, and set `POSTGRES_USER`, `POSTGRES_PASSWORD` and `POSTGRES_DB`.
-2. Leave it on the private network. The API reaches it through `${{<db-service>.DATABASE_URL}}`.
-3. You don't need to create extensions yourself. The first migration runs `CREATE EXTENSION postgis, pg_trgm, unaccent, pgcrypto`; the template's user is a superuser.
-4. Turn on backups in the service settings.
+| On the server, in `/opt/vicinity` | What it is |
+|---|---|
+| `api.env` | the API's variables (checklist below), root only, never in git |
+| `db.env` | the database user, password and name, root only, never in git |
+| `.env` | `RELEASE`, the image tag that is running |
+| `releases/` | the source and build log of each release |
+| `backups/` | nightly database dumps |
 
-## 2. API (Railway)
+When editing the shared Caddyfile, append or edit it **in place** and run `caddy validate` before `caddy reload`. It is bind-mounted as a single file, so replacing it (as `sed -i` or `mv` do) leaves Caddy reading the old copy.
 
-1. **New → GitHub repo**, and select this repository. Leave the root directory empty (the repo root): the Docker build needs `packages/shared` and the lockfile.
-2. Railway reads `railway.json`:
-   - It builds with the Dockerfile and health-checks `/api/v1/health`.
-   - The container runs `apps/api/scripts/start.sh`. This runs `prisma migrate deploy`, then the idempotent seed (admin roles, categories, plans, and the bootstrap admin), then the server.
-3. Add the API variables from the checklist below. `PORT` is injected by Railway; don't set it.
-4. **Settings → Networking → Generate domain** (or add a custom domain, e.g. `api.vicinityzambia.com`). Use this URL as `API_PUBLIC_URL`, and in both Vercel projects.
-5. Deploy. In the logs, expect to see `Seed complete: … categories` and then the server's listen line.
+## 2. Releasing the API
 
-To skip the seed on later deploys, set `RUN_SEED_ON_START=false`. The seed is safe to repeat either way.
+```bash
+bash deploy/hetzner/deploy.sh   # from the repo root; needs SSH access as root
+```
 
-Keep `numReplicas` at 1 unless you move migrations to a separate release step. Background jobs are already safe across replicas.
+It uploads the source in your working tree (committed or not, never env files), builds on the server at low priority, takes a database backup, and starts the new release. The container runs `prisma migrate deploy`, the idempotent seed, then the server. If it isn't healthy within 4 minutes, the previous release is started again; migrations stay applied.
+
+- **Change a setting:** edit `/opt/vicinity/api.env`, then `cd /opt/vicinity && docker compose up -d api`.
+- **Logs:** `cd /opt/vicinity && docker compose logs -f --tail 100 api`.
+- **Backups:** `vicinity-backup.timer` runs `backup.sh` every night at 03:00 UTC. Nothing is pruned automatically, and dumps stay on the server unless `RCLONE_REMOTE` is set in `backup.env`. Use a private bucket for that: the media bucket is publicly readable.
+- **Clean-up:** old images, `releases/` folders and dumps are kept until you remove them.
 
 ## 3. Media (Cloudflare R2)
 
@@ -96,7 +100,7 @@ Native Google sign-in needs a development or store build; it does not run in Exp
 
 After the first deploys:
 
-- On the API, set `CORS_ORIGINS=https://<web-domain>,https://<admin-domain>`, `APP_PUBLIC_URL=https://<web-domain>`, and `API_PUBLIC_URL=https://<api-domain>`. Redeploy the API.
+- On the API, set `CORS_ORIGINS=https://<web-domain>,https://<admin-domain>`, `APP_PUBLIC_URL=https://<web-domain>`, and `API_PUBLIC_URL=https://<api-domain>`. Then run `docker compose up -d api`.
 - Smoke test:
   - `curl https://<api-domain>/api/v1/health` should return `database: ok` and a `postgis` version.
   - Open the web app: register, confirm your email via the SMTP message, create a provider, add a listing with a photo (tests R2), and book it from a second account.
@@ -114,12 +118,12 @@ Use EAS: `npx eas-cli@latest init`, then `eas build --platform android|ios` and 
 
 ## Env checklist: values you must provide
 
-### Railway: API service
+### Hetzner: API (`/opt/vicinity/api.env`)
 
 | Variable | Value |
 |---|---|
 | `NODE_ENV` | `production` |
-| `DATABASE_URL` | `${{<postgis-service>.DATABASE_URL}}` (Railway reference) |
+| `DATABASE_URL` | `postgresql://vicinity:<password from db.env>@db:5432/vicinity` |
 | `JWT_ACCESS_SECRET` | 48+ random chars: `node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))"` |
 | `STORAGE_SIGNING_SECRET` | another random value (same command) |
 | `API_PUBLIC_URL` | `https://<api-domain>` |

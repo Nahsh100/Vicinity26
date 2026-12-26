@@ -45,7 +45,7 @@ Never commit `.env` files. Templates: `apps/api/.env.example`, `apps/mobile/.env
 | `RUN_SEED_ON_START` | | Container only. Default `true`: the idempotent seed runs after migrations on each start |
 | `SHADOW_DATABASE_URL` | dev | Only for `db:migration:new` (defaults to the local `vicinity_shadow` database) |
 
-For production values and where to set them (Railway/Vercel), see the checklist at the end of [DEPLOYMENT.md](DEPLOYMENT.md).
+For production values and where to set them (Hetzner/Vercel), see the checklist at the end of [DEPLOYMENT.md](DEPLOYMENT.md).
 
 The API validates its configuration at startup and refuses to start on missing secrets, R2 selected without credentials, or the local storage driver in production.
 

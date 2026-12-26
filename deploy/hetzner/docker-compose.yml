@@ -1,0 +1,65 @@
+# Vicinity's API and PostGIS on the shared Hetzner server, in /opt/vicinity.
+#
+# The database is private to this project. The API joins `plutex_edge`, the network of the
+# server's shared Caddy (/opt/plutex/Caddyfile), which serves it over HTTPS as vicinity-api:4000.
+# Nothing here publishes a port.
+#
+# Settings and secrets live beside this file on the server and never in git:
+#   api.env  the API's variables (see ENVIRONMENT.md)
+#   db.env   POSTGRES_USER, POSTGRES_PASSWORD, POSTGRES_DB
+#   .env     RELEASE, the image tag to run (written by deploy.sh)
+name: vicinity
+
+x-logging: &logging
+  driver: json-file
+  options: { max-size: 10m, max-file: '3' }
+
+services:
+  db:
+    # Same versions as the Railway database, so its data restores as is.
+    image: postgis/postgis:17-3.5
+    restart: unless-stopped
+    env_file: db.env
+    volumes: [db:/var/lib/postgresql/data]
+    networks: [internal]
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}']
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    shm_size: 128m
+    mem_limit: 640m
+    logging: *logging
+
+  api:
+    # Built by deploy.sh.
+    image: vicinity-api:${RELEASE:-latest}
+    pull_policy: never
+    restart: unless-stopped
+    env_file: api.env
+    environment:
+      NODE_ENV: production
+      PORT: '4000'
+    depends_on:
+      db: { condition: service_healthy }
+    networks:
+      internal: {}
+      edge: { aliases: [vicinity-api] }
+    healthcheck:
+      test: ['CMD', 'node', '-e', "fetch('http://127.0.0.1:4000/api/v1/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      # Migrations and the seed run before the API starts.
+      start_period: 120s
+    mem_limit: 768m
+    logging: *logging
+
+networks:
+  internal: {}
+  edge:
+    name: plutex_edge
+    external: true
+
+volumes:
+  db:

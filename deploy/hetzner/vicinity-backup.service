@@ -1,0 +1,8 @@
+[Unit]
+Description=Back up the Vicinity database
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/vicinity/backup.sh
